@@ -1,68 +1,52 @@
-import asyncio
-import datetime
-import random
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
+import random
+import time
+from threading import Thread
 
 app = FastAPI()
 
-# 全局共享的开奖历史与数据状态（所有访问链接的人看到的都是同一份）
+# 全局游戏状态
 GAME_STATE = {
-    "issue": 1,
-    "next_draw_time": 0,  # 下一次开奖的时间戳
-    "current_draw": None,  # 最新一期的开奖结果
-    "history": [],  # 历史开奖记录
+    "current_draw": None,
+    "history": [],
+    "next_draw_time": time.time() + 60
 }
 
+def generate_draw():
+    """生成一组彩票号码（例如 6 个红球 + 1 个蓝球）"""
+    red_balls = sorted(random.sample(range(1, 34), 6))
+    blue_ball = random.randint(1, 16)
+    return {"red": red_balls, "blue": blue_ball, "time": time.strftime("%H:%M:%S")}
 
-def draw_lottery():
-    """执行一次开奖逻辑"""
-    now = datetime.datetime.now()
-    num1 = random.randint(0, 9)
-    num2 = random.randint(0, 9)
-    num3 = random.randint(0, 9)
-    total = num1 + num2 + num3
+# 初始生成第一期
+GAME_STATE["current_draw"] = generate_draw()
 
-    big_small = "大" if total >= 14 else "小"
-    even_odd = "双" if total % 2 == 0 else "单"
+def auto_draw_loop():
+    """后台定时任务：每 60 秒自动开奖一次"""
+    while True:
+        time.sleep(1)
+        if time.time() >= GAME_STATE["next_draw_time"]:
+            # 将当前期数压入历史记录
+            if GAME_STATE["current_draw"]:
+                GAME_STATE["history"].insert(0, GAME_STATE["current_draw"])
+                # 最多只保留最近 10 期历史
+                if len(GAME_STATE["history"]) > 10:
+                    GAME_STATE["history"].pop()
+            
+            # 生成新一期并重置倒计时
+            GAME_STATE["current_draw"] = generate_draw()
+            GAME_STATE["next_draw_time"] = time.time() + 60
 
-    result = {
-        "issue": f"{GAME_STATE['issue']:03d}",
-        "time": now.strftime("%H:%M:%S"),
-        "numbers": f"{num1}, {num2}, {num3}",
-        "total": total,
-        "big_small": big_small,
-        "even_odd": even_odd,
-    }
-
-    GAME_STATE["current_draw"] = result
-    # 保留最近 10 期记录
-    GAME_STATE["history"].insert(0, result)
-    if len(GAME_STATE["history"]) > 10:
-        GAME_STATE["history"].pop()
-
-    GAME_STATE["issue"] += 1
-    GAME_STATE["next_draw_time"] = int(now.timestamp()) + 60
-
-
-@app.on_event("startup")
-async def start_game_loop():
-    """后台任务：每 60 秒自动开奖一次"""
-    draw_lottery()  # 启动时先开第一期
-
-    async def loop():
-        while True:
-            await asyncio.sleep(60)
-            draw_lottery()
-
-    asyncio.create_task(loop())
+# 启动后台开奖线程
+thread = Thread(target=auto_draw_loop, daemon=True)
+thread.start()
 
 
-@app.get("/api/data")
-async def get_data():
-    """供前端调用的实时数据接口"""
-    now_ts = int(datetime.datetime.now().timestamp())
-    countdown = max(0, GAME_STATE["next_draw_time"] - now_ts)
+@app.get("/api/state")
+def get_state():
+    """获取当前开奖状态与倒计时的 API"""
+    countdown = max(0, int(GAME_STATE["next_draw_time"] - time.time()))
     return {
         "current": GAME_STATE["current_draw"],
         "history": GAME_STATE["history"],
@@ -71,95 +55,77 @@ async def get_data():
 
 
 @app.get("/", response_class=HTMLResponse)
-async def get_html():
-    """实时展示开奖结果的网页前端"""
+def index():
+    """前端游戏页面"""
     return """
     <!DOCTYPE html>
     <html lang="zh-CN">
     <head>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>🎲 1分钟极速开奖大厅</title>
+        <title>自动开奖游戏</title>
         <style>
-            body { font-family: sans-serif; background: #f4f6f9; text-align: center; padding: 20px; color: #333; }
-            .card { background: white; max-width: 500px; margin: 0 auto 20px; padding: 20px; border-radius: 12px; box-shadow: 0 4px 10px rgba(0,0,0,0.1); }
-            .balls { font-size: 2rem; font-weight: bold; color: #e74c3c; margin: 15px 0; }
-            .tag { display: inline-block; padding: 4px 12px; border-radius: 6px; font-weight: bold; color: white; margin: 0 5px; }
-            .big { background-color: #e67e22; }
-            .small { background-color: #3498db; }
-            .odd { background-color: #9b59b6; }
-            .even { background-color: #2ecc71; }
-            .countdown { font-size: 1.2rem; color: #7f8c8d; font-weight: bold; }
-            table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-            th, td { padding: 8px; border-bottom: 1px solid #eee; font-size: 0.9rem; }
-            th { background: #f8f9fa; }
+            body { font-family: Arial, sans-serif; text-align: center; background-color: #f4f4f9; padding: 20px; }
+            .card { background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 10px rgba(0,0,0,0.1); max-width: 500px; margin: 20px auto; }
+            .ball { display: inline-block; width: 40px; height: 40px; line-height: 40px; border-radius: 50%; color: white; font-weight: bold; margin: 4px; }
+            .red { background-color: #ff4d4f; }
+            .blue { background-color: #1890ff; }
+            .timer { font-size: 24px; color: #ff7a45; font-weight: bold; margin: 15px 0; }
+            ul { list-style: none; padding: 0; text-align: left; }
+            li { padding: 8px 0; border-bottom: 1px solid #eee; display: flex; justify-content: space-between; }
         </style>
     </head>
     <body>
         <div class="card">
-            <h2>🎲 极速开奖大厅 (全网同步)</h2>
-            <div class="countdown">距离下期开奖还有: <span id="timer">--</span> 秒</div>
-            <hr style="border:0; border-top:1px solid #eee; margin:15px 0;">
-            <div id="latest">
-                <div>正在加载最新开奖数据...</div>
-            </div>
+            <h1>🎰 实时彩票开奖</h1>
+            <div>下一期倒计时：</div>
+            <div class="timer" id="timer">60 秒</div>
+            
+            <h3>最新中奖号码</h3>
+            <div id="balls">加载中...</div>
         </div>
 
         <div class="card">
-            <h3>📜 近期开奖历史</h3>
-            <table>
-                <thead>
-                    <tr><th>期号</th><th>时间</th><th>号码</th><th>和值</th><th>形态</th></tr>
-                </thead>
-                <tbody id="history-body"></tbody>
-            </table>
+            <h3>📜 往期开奖历史</h3>
+            <ul id="history"></ul>
         </div>
 
         <script>
-            async function updateData() {
+            async function fetchState() {
                 try {
-                    const res = await fetch('/api/data');
+                    const res = await fetch('/api/state');
                     const data = await res.json();
                     
                     // 更新倒计时
-                    document.getElementById('timer').innerText = data.countdown;
+                    document.getElementById('timer').innerText = data.countdown + ' 秒';
                     
-                    // 更新最新开奖
-                    const cur = data.current;
-                    const bsClass = cur.big_small === '大' ? 'big' : 'small';
-                    const eoClass = cur.even_odd === '单' ? 'odd' : 'even';
+                    // 更新当前号码
+                    if (data.current) {
+                        let html = '';
+                        data.current.red.forEach(n => {
+                            html += `<span class="ball red">${n < 10 ? '0'+n : n}</span>`;
+                        });
+                        html += `<span class="ball blue">${data.current.blue < 10 ? '0'+data.current.blue : data.current.blue}</span>`;
+                        document.getElementById('balls').innerHTML = html;
+                    }
                     
-                    document.getElementById('latest').innerHTML = `
-                        <div><strong>第 #${cur.issue} 期</strong> (${cur.time})</div>
-                        <div class="balls">${cur.numbers}</div>
-                        <div>
-                            和值: <strong>${cur.total}</strong> | 
-                            <span class="tag ${bsClass}">${cur.big_small}</span>
-                            <span class="tag ${eoClass}">${cur.even_odd}</span>
-                        </div>
-                    `;
-
-                    // 更新历史表格
-                    const rows = data.history.map(item => `
-                        <tr>
-                            <td>#${item.issue}</td>
-                            <td>${item.time}</td>
-                            <td>${item.numbers}</td>
-                            <td>${item.total}</td>
-                            <td>${item.big_small} | ${item.even_odd}</td>
-                        </tr>
-                    `).join('');
-                    document.getElementById('history-body').innerHTML = rows;
-
-                } catch (e) {
-                    console.error("加载失败", e);
+                    // 更新历史记录
+                    let historyHtml = '';
+                    data.history.forEach(item => {
+                        const redStr = item.red.map(n => n < 10 ? '0'+n : n).join(' ');
+                        const blueStr = item.blue < 10 ? '0'+item.blue : item.blue;
+                        historyHtml += `<li><span>${item.time}</span> <span><b style="color:#ff4d4f">${redStr}</b> + <b style="color:#1890ff">${blueStr}</b></span></li>`;
+                    });
+                    document.getElementById('history').innerHTML = historyHtml;
+                } catch (err) {
+                    console.error('获取状态失败:', err);
                 }
             }
 
-            // 每秒轮询一次，自动同步倒计时和最新结果
-            setInterval(updateData, 1000);
-            updateData();
+            // 每秒刷新一次数据
+            setInterval(fetchState, 1000);
+            fetchState();
         </script>
     </body>
     </html>
-    `
+    """
